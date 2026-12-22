@@ -43,6 +43,21 @@ for license in LICENSE DearImGui.txt GLFW.txt; do
 done > "$root/usr/share/doc/$package/copyright"
 rm -r "$root/usr/share/hhkbs" "$root/usr/share/licenses"
 
+# Upstream has no launcher entry and no icon; input-keyboard comes from the desktop's icon theme.
+mkdir -p "$root/usr/share/applications"
+cat > "$root/usr/share/applications/hhkbs.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=HHKBS
+GenericName=Keymap Editor
+Comment=Edit the keymap of an HHKB Studio keyboard
+Exec=hhkbs
+Icon=input-keyboard
+Categories=Settings;HardwareSettings;
+Keywords=HHKB;keyboard;keymap;
+StartupWMClass=HHKBS
+DESKTOP
+
 # dpkg-shlibdeps only runs next to a debian/control file.
 mkdir "$work/debian"
 touch "$work/debian/control"

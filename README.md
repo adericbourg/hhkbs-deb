@@ -21,7 +21,7 @@ Two packages are available. Installing one replaces the other:
 Or download a `.deb` from [Releases](../../releases), then `sudo apt install ./<file>.deb`.
 
 They need an amd64 system with Debian 13, Ubuntu 24.04 or newer.
-Start the editor with `hhkbs`; see the [upstream readme](https://github.com/07LEE/hhkbs#usage) for usage.
+Start the editor from the application menu (HHKBS) or with `hhkbs`; see the [upstream readme](https://github.com/07LEE/hhkbs#usage) for usage.
 
 ## Keyboard access
 
