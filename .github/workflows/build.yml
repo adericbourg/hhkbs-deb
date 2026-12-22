@@ -1,0 +1,147 @@
+name: build
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency: build
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      builds: ${{ steps.check.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Compares with what APT serves, so a failure at any later step is retried by the next run.
+      - name: List packages whose current upstream version is not in the APT repo yet
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=$(cat REVISION)
+          stable=$(gh api repos/07LEE/hhkbs/releases/latest --jq .tag_name)
+          nightly=$(git ls-remote https://github.com/07LEE/hhkbs HEAD | cut -f1)
+          # No index before the first deployment: everything gets built.
+          served=$(curl -fsSL --retry 3 https://www.dericbourg.net/hhkbs-deb/Packages | grep '^Version: ' || true)
+          builds=()
+          grep -xF "Version: ${stable#v}-$revision" <<< "$served" ||
+            builds+=("$(jq -nc --arg ref "$stable" '{package: "hhkbs", ref: $ref}')")
+          grep -E "\+git[0-9]+\.${nightly:0:7}-$revision\$" <<< "$served" ||
+            builds+=("$(jq -nc --arg ref "$nightly" '{package: "hhkbs-nightly", ref: $ref}')")
+          echo "builds=$(printf '%s\n' "${builds[@]}" | jq -sc .)" | tee -a "$GITHUB_OUTPUT"
+
+  # Runs upstream code, so it gets neither the signing key nor a token that can write.
+  build:
+    needs: check
+    if: needs.check.outputs.builds != '[]'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.builds) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build .deb
+        env:
+          PACKAGE: ${{ matrix.package }}
+          REF: ${{ matrix.ref }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            cmake dpkg-dev g++ xvfb xauth libgl1-mesa-dev libgl1-mesa-dri \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          ./build.sh "$PACKAGE" "$REF"
+
+      - name: Install and start it
+        run: |
+          sudo apt-get install -y -qq ./dist/*.deb
+          timeout 60 xvfb-run -a hhkbs --smoke-test
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.package }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  # Also runs when one of the two builds failed, and on manual dispatch to redeploy the APT repo.
+  publish:
+    needs: [check, build]
+    if: >-
+      !cancelled() && needs.check.result == 'success' &&
+      (needs.check.outputs.builds != '[]' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    environment: github-pages
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Release
+        run: |
+          shopt -s nullglob
+          for deb in dist/hhkbs_*.deb; do
+            version=$(dpkg-deb -f "$deb" Version)
+            # Left over from a run that failed after this step.
+            if gh release view "v$version" > /dev/null 2>&1; then
+              gh release delete "v$version" --yes --cleanup-tag
+            fi
+            gh release create "v$version" "$deb" --target "$GITHUB_SHA" --latest \
+              --title "hhkbs $version" --notes "Built from 07LEE/hhkbs@v${version%-*}"
+          done
+          for deb in dist/hhkbs-nightly_*.deb; do
+            version=$(dpkg-deb -f "$deb" Version)
+            if gh release view nightly > /dev/null 2>&1; then
+              gh release delete nightly --yes --cleanup-tag
+            fi
+            commit=${version##*.}
+            gh release create nightly "$deb" --target "$GITHUB_SHA" --prerelease \
+              --title "hhkbs-nightly $version" --notes "Built from 07LEE/hhkbs@${commit%-*}"
+          done
+
+      # shortcut: only the latest .deb of each package is served, so APT cannot roll back; publish all release assets if that is ever needed.
+      - name: Build APT repo
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq apt-utils
+          mkdir repo && cd repo
+          # Pages replaces the whole site, so both packages are needed even when only one was built.
+          gh release download --pattern '*.deb'
+          gh release download nightly --pattern '*.deb'
+          apt-ftparchive packages . > Packages
+          gzip -k Packages
+          apt-ftparchive release . > Release
+          echo "$APT_SIGNING_KEY" | gpg --batch --import
+          gpg --batch --yes --clearsign -o InRelease Release
+          gpg --batch --yes -abs -o Release.gpg Release
+          gpg --export > hhkbs.gpg
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: repo
+
+      - uses: actions/deploy-pages@v5
