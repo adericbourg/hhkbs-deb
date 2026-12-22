@@ -18,7 +18,7 @@ defaults:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       builds: ${{ steps.check.outputs.builds }}
     steps:
@@ -46,7 +46,7 @@ jobs:
   build:
     needs: check
     if: needs.check.outputs.builds != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -84,7 +84,7 @@ jobs:
     if: >-
       !cancelled() && needs.check.result == 'success' &&
       (needs.check.outputs.builds != '[]' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-pages
     permissions:
       contents: write
